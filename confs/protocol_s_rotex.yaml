@@ -10,6 +10,18 @@
 #
 # MQTT: feste state_topics ohne Umlaute (ESPHome würde Umlaute durch _ ersetzen).
 #
+# Erkundung Nov./Dez. 2026 (140 Std., CSV-Auswertung in ioBroker):
+#   0x53 Byte 2  = Abtauen. ~6x täglich je ~3,5 Min., Umwälzpumpe läuft, nie bei
+#                  Warmwasser; Kältemittel R3T fällt dabei von ~25 auf ~14 °C
+#                  (Kreislaufumkehr), Verdichter steht am Ende kurz.
+#   0x54 Byte 12 = Vorlauf-Sollwert (witterungsgeführt). Ist-Vorlauf R1T im
+#                  Heizbetrieb liegt ~1 K darüber; höher bei Kälte. Deckt sich mit
+#                  ESPAltherma v2 ("Delta-Tr" -> "LW setpoint (main)").
+#   0x53 Byte 1/4/7/8/9 = bei der HPSU 508 dauerhaft 0 -> entfernt.
+#   0x54 Byte 13 = laut ESPAltherma Raumregler-Sollwert, hier ohne Raumregler immer 0 -> entfernt.
+#   0x54-Temperaturen mit Vorzeichen (Konverter 103 statt 153): sonst erscheint
+#                  z. B. −1,5 °C am Kältemittel beim Abtauen als 254,5 °C.
+#
 # Nicht genutzt:
 #   0x55 – von dieser Anlage nicht unterstützt (Antwort "15 EA")
 #   0x56 – liefert konstant "01 30", auch bei anderen HPSU 508 identisch
@@ -17,7 +29,7 @@
 #   0x54 Byte 10–11 – immer "01 00", vermutlich unbelegter Fühler
 
 sensor:
-  # --- Register 0x54: Temperaturen (Konverter 153 = unsigned / 256) ---
+  # --- Register 0x54: Temperaturen (Konverter 103 = signed / 256) ---
   - platform: altherma_hub
     altherma_hub_id: altherma_hub_1
     id: t_kaeltemittel
@@ -25,7 +37,7 @@ sensor:
     state_topic: rotex-hpsu/sensor/kaeltemittel_fluessig_r3t/state
     register: 0x54
     offset: 0
-    convid: 153
+    convid: 103
     datasize: 2
     unit_of_measurement: "°C"
     device_class: temperature
@@ -39,7 +51,7 @@ sensor:
     state_topic: rotex-hpsu/sensor/ruecklauf_r4t/state
     register: 0x54
     offset: 2
-    convid: 153
+    convid: 103
     datasize: 2
     unit_of_measurement: "°C"
     device_class: temperature
@@ -53,7 +65,7 @@ sensor:
     state_topic: rotex-hpsu/sensor/vorlauf_r1t/state
     register: 0x54
     offset: 4
-    convid: 153
+    convid: 103
     datasize: 2
     unit_of_measurement: "°C"
     device_class: temperature
@@ -67,7 +79,7 @@ sensor:
     state_topic: rotex-hpsu/sensor/vorlauf_heizstab_r2t/state
     register: 0x54
     offset: 6
-    convid: 153
+    convid: 103
     datasize: 2
     unit_of_measurement: "°C"
     device_class: temperature
@@ -81,37 +93,25 @@ sensor:
     state_topic: rotex-hpsu/sensor/speicher_r5t/state
     register: 0x54
     offset: 8
-    convid: 153
+    convid: 103
     datasize: 2
     unit_of_measurement: "°C"
     device_class: temperature
     state_class: measurement
     accuracy_decimals: 1
 
-  # Bedeutung unklar (ESPAltherma: Delta-T). Nachts höher als mittags
-  # (laut ESPAltherma ca. 36 nachts / 27 mittags). Keine Außentemperatur.
+  # Vorlauf-Sollwert (witterungsgeführt, ganze Grad)
   - platform: altherma_hub
     altherma_hub_id: altherma_hub_1
-    name: "0x54 Byte 12"
-    state_topic: rotex-hpsu/sensor/0x54_byte_12/state
+    name: "Vorlauf-Sollwert"
+    state_topic: rotex-hpsu/sensor/vorlauf_soll/state
     register: 0x54
     offset: 12
     convid: 101
     datasize: 1
+    unit_of_measurement: "°C"
+    device_class: temperature
     state_class: measurement
-    entity_category: diagnostic
-
-  # Bedeutung unklar (ESPAltherma: Sollwert Regler), bisher immer 0.
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "0x54 Byte 13"
-    state_topic: rotex-hpsu/sensor/0x54_byte_13/state
-    register: 0x54
-    offset: 13
-    convid: 151
-    datasize: 1
-    state_class: measurement
-    entity_category: diagnostic
 
   # --- Abgeleitete Werte ---
   # Echte Spreizung Heizkreis (Vorlauf R1T minus Rücklauf R4T)
@@ -148,6 +148,16 @@ binary_sensor:
     state_topic: rotex-hpsu/binary_sensor/umwaelzpumpe/state
     register: 0x53
     offset: 0
+    convid: 200
+    datasize: 1
+
+  # Abtauen (Kreislaufumkehr) – per Erkundung ermittelt, siehe Kopf
+  - platform: altherma_hub
+    altherma_hub_id: altherma_hub_1
+    name: "Abtauen"
+    state_topic: rotex-hpsu/binary_sensor/abtauen/state
+    register: 0x53
+    offset: 2
     convid: 200
     datasize: 1
 
@@ -190,70 +200,6 @@ binary_sensor:
     filters:
       - delayed_on: 60s
       - delayed_off: 60s
-
-  # --- Erkundung: übrige Bytes von 0x53 ---
-  # Bisher immer 0. Über einige Tage beobachten, welche Bytes bei
-  # Warmwasserbereitung, Abtauen, Verdichterlauf usw. umschalten.
-  # Wenn die Bedeutung klar ist: umbenennen, sonst Block wieder entfernen.
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "0x53 Byte 1"
-    state_topic: rotex-hpsu/binary_sensor/0x53_byte_1/state
-    register: 0x53
-    offset: 1
-    convid: 200
-    datasize: 1
-    entity_category: diagnostic
-
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "0x53 Byte 2"
-    state_topic: rotex-hpsu/binary_sensor/0x53_byte_2/state
-    register: 0x53
-    offset: 2
-    convid: 200
-    datasize: 1
-    entity_category: diagnostic
-
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "0x53 Byte 4"
-    state_topic: rotex-hpsu/binary_sensor/0x53_byte_4/state
-    register: 0x53
-    offset: 4
-    convid: 200
-    datasize: 1
-    entity_category: diagnostic
-
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "0x53 Byte 7"
-    state_topic: rotex-hpsu/binary_sensor/0x53_byte_7/state
-    register: 0x53
-    offset: 7
-    convid: 200
-    datasize: 1
-    entity_category: diagnostic
-
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "0x53 Byte 8"
-    state_topic: rotex-hpsu/binary_sensor/0x53_byte_8/state
-    register: 0x53
-    offset: 8
-    convid: 200
-    datasize: 1
-    entity_category: diagnostic
-
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "0x53 Byte 9"
-    state_topic: rotex-hpsu/binary_sensor/0x53_byte_9/state
-    register: 0x53
-    offset: 9
-    convid: 200
-    datasize: 1
-    entity_category: diagnostic
 
 # --- Optional: weitere Register testen ---
 # Zum einmaligen Ausprobieren die Einträge unten (ohne die Zeile "sensor:")
