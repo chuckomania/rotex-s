@@ -10,6 +10,9 @@
 #
 # MQTT: feste state_topics ohne Umlaute (ESPHome würde Umlaute durch _ ersetzen).
 #
+# Abfragetakt: wird am Hub eingestellt (update_interval in der Haupt-YAML),
+# nicht hier an den einzelnen Sensoren.
+#
 # Erkundung Nov./Dez. 2026 (140 Std., CSV-Auswertung in ioBroker):
 #   0x53 Byte 2  = Abtauen. ~6x täglich je ~3,5 Min., Umwälzpumpe läuft, nie bei
 #                  Warmwasser; Kältemittel R3T fällt dabei von ~25 auf ~14 °C
@@ -18,6 +21,8 @@
 #                  Heizbetrieb liegt ~1 K darüber; höher bei Kälte. Deckt sich mit
 #                  ESPAltherma v2 ("Delta-Tr" -> "LW setpoint (main)").
 #   0x53 Byte 1/4/7/8/9 = bei der HPSU 508 dauerhaft 0 -> entfernt.
+#   0x53 Byte 6  = "Brennersperre Solaris" (keine Solaranlage vorhanden). Bisher
+#                  immer OFF, einmal im Rohlog als 1 gesehen -> beobachten, ggf. entfernen.
 #   0x54 Byte 13 = laut ESPAltherma Raumregler-Sollwert, hier ohne Raumregler immer 0 -> entfernt.
 #   0x54-Temperaturen mit Vorzeichen (Konverter 103 statt 153): sonst erscheint
 #                  z. B. −1,5 °C am Kältemittel beim Abtauen als 254,5 °C.
@@ -71,6 +76,9 @@ sensor:
     device_class: temperature
     state_class: measurement
     accuracy_decimals: 1
+    # R4T ist zu diesem Zeitpunkt schon aus demselben Frame aktualisiert
+    on_value:
+      - component.update: spreizung
 
   - platform: altherma_hub
     altherma_hub_id: altherma_hub_1
@@ -85,6 +93,9 @@ sensor:
     device_class: temperature
     state_class: measurement
     accuracy_decimals: 1
+    # R1T ist zu diesem Zeitpunkt schon aus demselben Frame aktualisiert
+    on_value:
+      - component.update: delta_heizstab
 
   - platform: altherma_hub
     altherma_hub_id: altherma_hub_1
@@ -114,17 +125,27 @@ sensor:
     state_class: measurement
 
   # --- Abgeleitete Werte ---
+  # Werden nicht nach eigenem Takt berechnet, sondern per on_value der
+  # Temperatursensoren, sobald ein neuer 0x54-Frame dekodiert ist. Die Komponente
+  # veröffentlicht in YAML-Reihenfolge (R3T, R4T, R1T, R2T, R5T), daher passen
+  # die Eingangswerte immer zum selben Frame. Reihenfolge oben nicht ändern.
+  # filter_out: nan verhindert, dass "nan" veröffentlicht wird, solange nach dem
+  # Start noch nicht beide Eingangswerte vorliegen.
+  #
   # Echte Spreizung Heizkreis (Vorlauf R1T minus Rücklauf R4T)
   - platform: template
+    id: spreizung
     name: "Spreizung Heizkreis"
     state_topic: rotex-hpsu/sensor/spreizung_heizkreis/state
     unit_of_measurement: "K"
     state_class: measurement
     accuracy_decimals: 1
-    update_interval: 30s
+    update_interval: never
     lambda: |-
       if (isnan(id(t_vorlauf).state) || isnan(id(t_ruecklauf).state)) return NAN;
       return id(t_vorlauf).state - id(t_ruecklauf).state;
+    filters:
+      - filter_out: nan
 
   # Temperaturhub durch den Heizstab (R2T minus R1T); ~0 wenn Heizstab aus
   - platform: template
@@ -135,10 +156,12 @@ sensor:
     state_class: measurement
     accuracy_decimals: 1
     entity_category: diagnostic
-    update_interval: 30s
+    update_interval: never
     lambda: |-
       if (isnan(id(t_vorlauf_heizstab).state) || isnan(id(t_vorlauf).state)) return NAN;
       return id(t_vorlauf_heizstab).state - id(t_vorlauf).state;
+    filters:
+      - filter_out: nan
 
 binary_sensor:
   # --- Register 0x53: Schaltzustände (Konverter 200 = ON/OFF) ---
@@ -179,6 +202,7 @@ binary_sensor:
     convid: 200
     datasize: 1
 
+  # Bisher immer OFF (keine Solaranlage), siehe Kopf -> beobachten
   - platform: altherma_hub
     altherma_hub_id: altherma_hub_1
     name: "Brennersperre Solaris"
