@@ -11,18 +11,25 @@
 # MQTT: feste state_topics ohne Umlaute (ESPHome würde Umlaute durch _ ersetzen).
 #
 # Abfragetakt: wird am Hub eingestellt (update_interval in der Haupt-YAML),
-# nicht hier an den einzelnen Sensoren.
+# nicht hier an den einzelnen Sensoren. 15 s erzeugt viele Timeouts, 30 s empfohlen.
 #
 # Erkundung Nov./Dez. 2026 (140 Std., CSV-Auswertung in ioBroker):
-#   0x53 Byte 2  = Abtauen. ~6x täglich je ~3,5 Min., Umwälzpumpe läuft, nie bei
+#   0x53 Byte 2  = "Abtauen" laut ESPAltherma. Im Nov. ~6x täglich gesehen, im Dez. 2026
+#                  bei ~16 Abtauungen/Tag nur OFF -> unzuverlässig, nur Diagnose.
+#                  Verlässlich: "Abtauen (berechnet)" aus der Spreizung.
+#                  Ursprüngliche Notiz: ~6x täglich je ~3,5 Min., Umwälzpumpe läuft, nie bei
 #                  Warmwasser; Kältemittel R3T fällt dabei von ~25 auf ~14 °C
 #                  (Kreislaufumkehr), Verdichter steht am Ende kurz.
 #   0x54 Byte 12 = Vorlauf-Sollwert (witterungsgeführt). Ist-Vorlauf R1T im
 #                  Heizbetrieb liegt ~1 K darüber; höher bei Kälte. Deckt sich mit
 #                  ESPAltherma v2 ("Delta-Tr" -> "LW setpoint (main)").
 #   0x53 Byte 1/4/7/8/9 = bei der HPSU 508 dauerhaft 0 -> entfernt.
-#   0x53 Byte 6  = "Brennersperre Solaris" (keine Solaranlage vorhanden). Bisher
-#                  immer OFF, einmal im Rohlog als 1 gesehen -> beobachten, ggf. entfernen.
+#   0x53 Byte 3 ("Zusatzheizung") und Byte 6 ("Brennersperre Solaris") entfernt:
+#                  Im Dez. 2026 lief der Heizstab bei jeder Abtauung, Byte 3 blieb OFF.
+#                  Den Heizstab schaltet die Rotex-Zusatzregelung HPRA1, das S-Protokoll
+#                  der Daikin-Platine meldet ihn nicht. Erkennung über Strom L1/L2.
+#   Heizstab sitzt bei der HPSU 508 im Speicher: R2T - R1T zeigt ihn nicht ->
+#                  "Temperaturhub Heizstab" und "Heizstab aktiv (berechnet)" entfernt.
 #   0x54 Byte 13 = laut ESPAltherma Raumregler-Sollwert, hier ohne Raumregler immer 0 -> entfernt.
 #   0x54-Temperaturen mit Vorzeichen (Konverter 103 statt 153): sonst erscheint
 #                  z. B. −1,5 °C am Kältemittel beim Abtauen als 254,5 °C.
@@ -93,9 +100,7 @@ sensor:
     device_class: temperature
     state_class: measurement
     accuracy_decimals: 1
-    # R1T ist zu diesem Zeitpunkt schon aus demselben Frame aktualisiert
-    on_value:
-      - component.update: delta_heizstab
+    # Heizstab sitzt bei der HPSU 508 im Speicher, R2T zeigt ihn nicht
 
   - platform: altherma_hub
     altherma_hub_id: altherma_hub_1
@@ -147,22 +152,6 @@ sensor:
     filters:
       - filter_out: nan
 
-  # Temperaturhub durch den Heizstab (R2T minus R1T); ~0 wenn Heizstab aus
-  - platform: template
-    id: delta_heizstab
-    name: "Temperaturhub Heizstab"
-    state_topic: rotex-hpsu/sensor/temperaturhub_heizstab/state
-    unit_of_measurement: "K"
-    state_class: measurement
-    accuracy_decimals: 1
-    entity_category: diagnostic
-    update_interval: never
-    lambda: |-
-      if (isnan(id(t_vorlauf_heizstab).state) || isnan(id(t_vorlauf).state)) return NAN;
-      return id(t_vorlauf_heizstab).state - id(t_vorlauf).state;
-    filters:
-      - filter_out: nan
-
 binary_sensor:
   # --- Register 0x53: Schaltzustände (Konverter 200 = ON/OFF) ---
   - platform: altherma_hub
@@ -174,22 +163,15 @@ binary_sensor:
     convid: 200
     datasize: 1
 
-  # Abtauen (Kreislaufumkehr) – per Erkundung ermittelt, siehe Kopf
+  # Abtauen laut Rotex (Bit 2) – meldet im Dez. 2026 trotz Abtauungen nur OFF,
+  # zum Vergleich behalten. Verlässlich ist "Abtauen (berechnet)" weiter unten.
   - platform: altherma_hub
     altherma_hub_id: altherma_hub_1
-    name: "Abtauen"
+    name: "Abtauen (Rotex-Bit)"
     state_topic: rotex-hpsu/binary_sensor/abtauen/state
+    entity_category: diagnostic
     register: 0x53
     offset: 2
-    convid: 200
-    datasize: 1
-
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "Zusatzheizung"
-    state_topic: rotex-hpsu/binary_sensor/zusatzheizung/state
-    register: 0x53
-    offset: 3
     convid: 200
     datasize: 1
 
@@ -202,28 +184,20 @@ binary_sensor:
     convid: 200
     datasize: 1
 
-  # Bisher immer OFF (keine Solaranlage), siehe Kopf -> beobachten
-  - platform: altherma_hub
-    altherma_hub_id: altherma_hub_1
-    name: "Brennersperre Solaris"
-    state_topic: rotex-hpsu/binary_sensor/brennersperre_solaris/state
-    register: 0x53
-    offset: 6
-    convid: 200
-    datasize: 1
-
-  # Plausibilitätsprüfung zu "Zusatzheizung": Heizstab heizt, wenn R2T
-  # deutlich über R1T liegt. Schwelle ist ein Schätzwert, ggf. anpassen.
+  # Abtauen aus der Spreizung: Beim Abtauen entzieht die Anlage dem Heizwasser
+  # Wärme, der Vorlauf R1T liegt dann deutlich unter dem Rücklauf R4T
+  # (gemessen Dez. 2026: -4 bis -6 K). Bit 2 aus 0x53 ("Abtauen") meldet das
+  # bei dieser Anlage nicht zuverlässig.
   - platform: template
-    name: "Heizstab aktiv (berechnet)"
-    state_topic: rotex-hpsu/binary_sensor/heizstab_aktiv_berechnet/state
-    entity_category: diagnostic
+    id: abtauen_berechnet
+    name: "Abtauen (berechnet)"
+    state_topic: rotex-hpsu/binary_sensor/abtauen_berechnet/state
     lambda: |-
-      if (isnan(id(delta_heizstab).state)) return {};
-      return id(delta_heizstab).state > 1.5;
+      if (isnan(id(spreizung).state)) return {};
+      return id(spreizung).state < -1.0;
     filters:
-      - delayed_on: 60s
-      - delayed_off: 60s
+      - delayed_on: 30s
+      - delayed_off: 120s
 
 # --- Optional: weitere Register testen ---
 # Zum einmaligen Ausprobieren die Einträge unten (ohne die Zeile "sensor:")
